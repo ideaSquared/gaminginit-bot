@@ -1,7 +1,7 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import type { Sql } from '../src/killfeed.ts';
-import { createLifetime, exportTable, REGULAR_DAYS_30, newPlayerDays, publicRegulars, readPublicLifetime, readRegulars, removeArchivedMatch, firstStayDay, rebuildPlayers, readLifetime, toCsv, writeDay, writePlayerDays, type DayInput } from '../src/lifetime.ts';
+import { createLifetime, exportTable, MIN_ALIKE, REGULAR_DAYS_30, newPlayerDays, publicRegulars, readPublicLifetime, readRegulars, removeArchivedMatch, firstStayDay, rebuildPlayers, readLifetime, toCsv, writeDay, writePlayerDays, type DayInput } from '../src/lifetime.ts';
 import { createSessions } from '../src/joinlog.ts';
 
 const database = (): Sql => {
@@ -126,6 +126,41 @@ describe('the long-term records', () => {
     expect(csv[1]?.startsWith('2026-10-01,2,,')).toBe(true);
     expect(toCsv({ columns: ['map'], rows: [['=cmd'], ['a,"b"']] })).toBe('map\r\n\'=cmd\r\n"a,""b"""\r\n');
     expect(exportTable(sql, day(5), 'cohorts').columns.slice(0, 3)).toEqual(['week', 'new_players', 'eligible_1d']);
+  });
+});
+
+describe('the players table, for anyone to download', () => {
+  // `count` players who played `minutes` on each of these days.
+  const withPlayers = (...groups: { name: string; count: number; days: number[]; minutes: number }[]): string[][] => {
+    const sql = database();
+    createLifetime(sql);
+    for (const d of new Set(groups.flatMap((g) => g.days))) {
+      const on = groups.filter((g) => g.days.includes(d));
+      writePlayerDays(sql, day(d), Object.fromEntries(on.flatMap((g) => Array.from({ length: g.count }, (_, i) => [`${g.name}${i}`, { minutes: g.minutes, matches: 1 }]))));
+    }
+    rebuildPlayers(sql);
+    return exportTable(sql, day(31), 'players').rows as string[][];
+  };
+  const alike = (table: string[][]): Record<string, number> =>
+    table.reduce<Record<string, number>>((n, r) => ({ ...n, [r.join('|')]: (n[r.join('|')] ?? 0) + 1 }), {});
+  const once = { name: 'once', count: 20, days: [6], minutes: 20 };
+
+  it('has a row a player, in bands, with no ID', () => {
+    const table = withPlayers(once, { name: 'often', count: 12, days: [6, 7, 8, 9], minutes: 60 });
+    expect(alike(table)).toEqual({ '2026-10-05|1|under 0.5|no': 20, '2026-10-05|4 to 6|2 to 5|yes': 12 });
+    expect(JSON.stringify(table)).not.toMatch(/once|often/);
+  });
+
+  it('widens the hours, then the week, then the days, until enough players are alike', () => {
+    expect(alike(withPlayers({ ...once, count: 5 }, { ...once, name: 'long', count: 5, minutes: 90 }))).toEqual({ '2026-10-05|1|any|no': 10 });
+    expect(alike(withPlayers({ ...once, count: 5 }, { ...once, name: 'later', count: 5, days: [13] }))).toEqual({ 'any|1|any|no': 10 });
+    expect(alike(withPlayers({ ...once, count: 5 }, { ...once, name: 'twice', count: 5, days: [6, 7] }))).toEqual({ 'any|any|any|any': 10 });
+  });
+
+  it('leaves out the last few when they are still too few', () => {
+    expect(alike(withPlayers(once, { name: 'regular', count: MIN_ALIKE - 1, days: [5, 6, 7, 8, 9, 10, 11], minutes: 120 }))).toEqual({
+      '2026-10-05|1|under 0.5|no': 20,
+    });
   });
 });
 
