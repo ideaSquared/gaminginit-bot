@@ -406,11 +406,59 @@ export const readLifetime = (sql: Sql, today: string): Lifetime => {
   return { since: start, through: typeof through?.['day'] === 'string' ? through['day'] : null, summary, daily, weekly, monthly, cohorts, maps, heat };
 };
 
+// The players table, for anyone to download: a row a player, with nothing that says who they are. No name, no ID of any
+// kind, and only bands. At least MIN_ALIKE players share every row: where fewer do, details are widened to ANY, a step at a
+// time (hours, then the first week, then the days), so nobody stands out by how much they played.
+export const MIN_ALIKE = 10;
+const ANY = 'any';
+const PLAYER_COLUMNS = ['first_week', 'days_played', 'hours_played', 'came_back'];
+
+// The first band whose limit the value is under. In words, as a spreadsheet turns "4-6" into a date.
+const band = (value: number, bands: readonly (readonly [under: number, label: string])[], rest: string): string => bands.find(([under]) => value < under)?.[1] ?? rest;
+const daysBand = (days: number): string => band(days, [[2, '1'], [3, '2'], [4, '3'], [7, '4 to 6']], '7 or more');
+const hoursBand = (minutes: number): string =>
+  band(minutes, [[30, 'under 0.5'], [60, '0.5 to 1'], [120, '1 to 2'], [300, '2 to 5'], [600, '5 to 10']], '10 or more');
+
+type AnonymousPlayer = { week: string; days: string; hours: string };
+const WIDEN: readonly ((p: AnonymousPlayer) => AnonymousPlayer)[] = [
+  (p) => p,
+  (p) => ({ ...p, hours: ANY }),
+  (p) => ({ ...p, week: ANY, hours: ANY }),
+  () => ({ week: ANY, days: ANY, hours: ANY }),
+];
+const playerRow = (p: AnonymousPlayer): string[] => [p.week, p.days, p.hours, p.days === ANY ? ANY : p.days === '1' ? 'no' : 'yes'];
+
+// Sorted by what they say, so the order gives nothing away. Fewer than MIN_ALIKE left after the last step are left out.
+const anonymousPlayers = (sql: Sql): string[][] => {
+  const players = rows(sql, `SELECT ${WEEK_OF_FIRST} AS week, active_days, minutes FROM players`).map(
+    (r): AnonymousPlayer => ({ week: String(r['week']), days: daysBand(Number(r['active_days'])), hours: hoursBand(Number(r['minutes'])) }),
+  );
+  const { done } = WIDEN.reduce<{ done: string[][]; left: AnonymousPlayer[] }>(
+    ({ done, left }, widen) => {
+      const groups = new Map<string, AnonymousPlayer[]>();
+      for (const p of left) {
+        const key = playerRow(widen(p)).join('|');
+        const group = groups.get(key);
+        if (group) group.push(p);
+        else groups.set(key, [p]);
+      }
+      const all = [...groups.values()];
+      return {
+        done: [...done, ...all.filter((g) => g.length >= MIN_ALIKE).flatMap((g) => g.map((p) => playerRow(widen(p))))],
+        left: all.filter((g) => g.length < MIN_ALIKE).flat(),
+      };
+    },
+    { done: [], left: players },
+  );
+  return done.sort((a, b) => a.join('|').localeCompare(b.join('|')));
+};
+
 // A table for download, as columns and rows.
-export type TableName = 'daily' | 'matches' | 'weekly' | 'monthly' | 'cohorts';
-export const TABLE_NAMES: TableName[] = ['daily', 'matches', 'weekly', 'monthly', 'cohorts'];
+export type TableName = 'daily' | 'matches' | 'weekly' | 'monthly' | 'cohorts' | 'players';
+export const TABLE_NAMES: TableName[] = ['daily', 'matches', 'weekly', 'monthly', 'cohorts', 'players'];
 
 export const exportTable = (sql: Sql, today: string, name: TableName): { columns: string[]; rows: Value[][] } => {
+  if (name === 'players') return { columns: PLAYER_COLUMNS, rows: anonymousPlayers(sql) };
   if (name === 'matches') {
     const columns = MATCH_COLUMNS.map(([n]) => n);
     return { columns, rows: rows(sql, `SELECT ${columns.join(', ')} FROM match_stats ORDER BY started_at`).map((r) => columns.map((c) => (r[c] ?? null) as Value)) };

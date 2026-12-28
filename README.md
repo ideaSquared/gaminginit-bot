@@ -1184,8 +1184,13 @@ new and active in the last 30 days, regulars with 14 or more days in 30 (`regula
 `daily` rows (the latest 800), `weekly` and `monthly` unique players with new players, regulars (3 days in a week, 14 in a
 month), player minutes, matches and stickiness (the average day's players as a share of the period's), `cohorts` (new
 players by week and how many came back within 1, 7, 30 and 90 days, once those days are over), `maps` over their lifetime, and
-the all-time `heat`. `GET /api/admin/lifetime.csv?table=daily|matches|weekly|monthly|cohorts` gives a table as CSV, with
+the all-time `heat`. `GET /api/admin/lifetime.csv?table=daily|matches|weekly|monthly|cohorts|players` gives a table as CSV, with
 no Steam IDs, for a spreadsheet or a notebook.
+
+The `players` table is made to be shared: a row a player, with the week they were first seen, days and hours played (in bands)
+and whether they came back on another day. It has no name and no ID of any kind, not even the public one. At least 10 players
+share every row (`MIN_ALIKE`): where fewer do, their hours become `any`, then their first week, then their days. If fewer than
+10 are still left after that, they are left out. Players first seen in the first week may have played before the records began.
 
 `GET /api/lifetime` (public, no sign-in, cached like the other public pages, so a profile made private leaves its regulars within a minute) gives the website's stats page the part of the records the public
 would like and nothing else: players ever, player hours, matches, players in the last 30 days and regulars; the record
